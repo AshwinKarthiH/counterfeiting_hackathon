@@ -335,6 +335,30 @@ async function startServer() {
     }
   });
 
+  // Helper to fetch Google Vision API labels
+  async function fetchVisionLabels(base64Image: string, apiKey: string) {
+    try {
+      const response = await fetch(`https://vision.googleapis.com/v1/images:annotate?key=${apiKey}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          requests: [
+            {
+              image: { content: base64Image },
+              features: [{ type: "LABEL_DETECTION" }],
+            },
+          ],
+        }),
+      });
+      if (!response.ok) return null;
+      const data = await response.json();
+      return data.responses?.[0]?.labelAnnotations || null;
+    } catch (err) {
+      console.error("Vision API Error:", err);
+      return null;
+    }
+  }
+
   // 4. POST /api/predict/upload - Upload base64 encoded image to analyze banknote
   app.post("/api/predict/upload", async (req, res) => {
     try {
@@ -360,6 +384,19 @@ async function startServer() {
         },
       };
 
+      // Fetch Vision API labels if key is available
+      let visionLabels = null;
+      let visionLabelsContext = "";
+      const visionApiKey = process.env.GOOGLE_VISION_API_KEY;
+      
+      if (visionApiKey) {
+        visionLabels = await fetchVisionLabels(base64Data, visionApiKey);
+        if (visionLabels && visionLabels.length > 0) {
+          const labelsText = visionLabels.map((l: any) => `${l.description} (${Math.round(l.score * 100)}%)`).join(", ");
+          visionLabelsContext = `\nGoogle Cloud Vision detected the following labels in this image: ${labelsText}. Consider this when evaluating if the image contains real currency.\n`;
+        }
+      }
+
       const textPrompt = `Conduct a thorough forensic validation on this banknote. Look closely for:
 1. Security Thread: Is it embedded, woven, or printed? Does it match the denomination?
 2. Watermark: Is there a matching portrait watermark in the empty space?
@@ -369,7 +406,7 @@ async function startServer() {
 6. Paper Quality/Texture: Does it have distinctive fibers, raised printing, or look like standard flat copier paper?
 7. Print/Engraving Quality: Are portrait lines crisp, detailed, and clear, or soft and low-contrast?
 
-Provide your detailed forensic report in the requested JSON schema structure. Make sure your overall verdict and individual feature statuses are accurately filled out based on visual cues.
+Provide your detailed forensic report in the requested JSON schema structure. Make sure your overall verdict and individual feature statuses are accurately filled out based on visual cues.${visionLabelsContext}
 ${textNotes ? `Merchant context: ${textNotes}` : ""}`;
 
       const { result, modelUsed, fallbackApplied, offlineMode } = await generateVerificationReport(
@@ -381,6 +418,7 @@ ${textNotes ? `Merchant context: ${textNotes}` : ""}`;
 
       res.json({
         ...result,
+        visionLabels,
         metadata: {
           modelUsed,
           fallbackApplied,
